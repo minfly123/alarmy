@@ -18,7 +18,6 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -142,7 +141,7 @@ class RingActivity : Activity() {
 
         mainPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(snoozeBtn, fullWidth(ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) })
+            addView(snoozeBtn, fullWidth(WRAP).apply { bottomMargin = dp(14) })
             addView(stopBtn, fullWidth(dp(72)))
         }
 
@@ -204,12 +203,12 @@ class RingActivity : Activity() {
         challengePanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            addView(instruction, fullWidth(ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
-            addView(codeView, fullWidth(ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(instruction, fullWidth(WRAP).apply { bottomMargin = dp(12) })
+            addView(codeView, fullWidth(WRAP))
             addView(input, fullWidth(dp(68)).apply { topMargin = dp(14) })
-            addView(errorView, fullWidth(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+            addView(errorView, fullWidth(WRAP).apply { topMargin = dp(10) })
             addView(confirmBtn, fullWidth(dp(68)).apply { topMargin = dp(14) })
-            addView(backBtn, fullWidth(ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
+            addView(backBtn, fullWidth(WRAP).apply { topMargin = dp(10) })
         }
 
         root.addView(icon, wrap())
@@ -217,17 +216,17 @@ class RingActivity : Activity() {
         root.addView(clock, wrap())
         root.addView(label, wrap().apply { topMargin = dp(8) })
         root.addView(spacer, LinearLayout.LayoutParams(0, 0, 1f))
-        root.addView(mainPanel, fullWidth(ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(challengePanel, fullWidth(ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(mainPanel, fullWidth(WRAP))
+        root.addView(challengePanel, fullWidth(WRAP))
 
         scroll = ScrollView(this).apply {
             isFillViewport = true
             setBackgroundColor(Color.parseColor("#FF1744"))
             addView(
                 root,
-                ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ScrollView.LayoutParams(
+                    ScrollView.LayoutParams.MATCH_PARENT,
+                    ScrollView.LayoutParams.WRAP_CONTENT
                 )
             )
         }
@@ -258,15 +257,12 @@ class RingActivity : Activity() {
         }
     }
 
-    private fun wrap() = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT,
-        ViewGroup.LayoutParams.WRAP_CONTENT
-    )
+    private val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
 
-    private fun fullWidth(height: Int) = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT,
-        height
-    )
+    private fun wrap() = LinearLayout.LayoutParams(WRAP, WRAP)
+
+    private fun fullWidth(height: Int) =
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, height)
 
     private fun openChallenge(request: String) {
         val code = AlarmService.currentCode
