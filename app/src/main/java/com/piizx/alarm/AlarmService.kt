@@ -16,11 +16,13 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import java.security.SecureRandom
 import java.util.Locale
 
 /**
- * Foreground service yang membunyikan SFX keras + getar terus-menerus
- * sampai pengguna menekan "Matikan" atau "Snooze".
+ * Foreground service yang membunyikan SFX keras + getar terus-menerus.
+ * Alarm HANYA bisa dimatikan / di-snooze dengan memasukkan kode acak 5 karakter
+ * (kode dibuat baru setiap kali alarm berbunyi).
  */
 class AlarmService : Service() {
 
@@ -29,9 +31,19 @@ class AlarmService : Service() {
         const val ACTION_STOP = "com.piizx.alarm.STOP"
         const val ACTION_SNOOZE = "com.piizx.alarm.SNOOZE"
         const val ACTION_STOPPED = "com.piizx.alarm.STOPPED"
+        const val EXTRA_CODE = "dismiss_code"
         const val CHANNEL_ID = "piizx_alarm_ring"
         const val NOTIF_ID = 7001
         const val SNOOZE_MINUTES = 5
+
+        private const val CODE_LENGTH = 5
+
+        // Tanpa karakter yang mudah tertukar: I, L, O, 0, 1
+        private const val CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+        /** Kode pematian untuk alarm yang sedang berbunyi (null bila tidak ada alarm berbunyi). */
+        @Volatile
+        var currentCode: String? = null
     }
 
     private var siren: SirenPlayer? = null
@@ -44,18 +56,38 @@ class AlarmService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = intent?.getIntExtra(AlarmScheduler.EXTRA_ALARM_ID, -1) ?: -1
         when (intent?.action) {
-            ACTION_STOP -> shutdown()
+            ACTION_STOP -> {
+                if (codeAccepted(intent)) shutdown()
+            }
             ACTION_SNOOZE -> {
-                if (id >= 0) AlarmScheduler.scheduleSnooze(this, id, SNOOZE_MINUTES)
-                shutdown()
+                if (codeAccepted(intent)) {
+                    if (id >= 0) AlarmScheduler.scheduleSnooze(this, id, SNOOZE_MINUTES)
+                    shutdown()
+                }
             }
             else -> startRinging(id)
         }
         return START_NOT_STICKY
     }
 
+    /** Perintah matikan/snooze hanya diterima bila membawa kode yang benar. */
+    private fun codeAccepted(intent: Intent?): Boolean {
+        val expected = currentCode ?: return true // tidak ada alarm aktif: boleh bersih-bersih
+        val given = intent?.getStringExtra(EXTRA_CODE)?.trim()?.uppercase(Locale.ROOT)
+        return given == expected
+    }
+
+    private fun generateCode(): String {
+        val random = SecureRandom()
+        val sb = StringBuilder()
+        repeat(CODE_LENGTH) { sb.append(CODE_CHARS[random.nextInt(CODE_CHARS.length)]) }
+        return sb.toString()
+    }
+
     private fun startRinging(id: Int) {
         val alarm = AlarmStore.get(this, id)
+        stopMedia() // bila ada alarm lain yang sedang berbunyi
+        currentCode = if (alarm != null) generateCode() else null
         createChannel()
 
         // Wajib segera masuk foreground setelah startForegroundService().
@@ -75,7 +107,6 @@ class AlarmService : Service() {
             return
         }
 
-        stopMedia()
         acquireWakeLock()
         maxOutAlarmVolume()
         siren = SirenPlayer(alarm.sound).also { it.start() }
@@ -83,6 +114,7 @@ class AlarmService : Service() {
     }
 
     private fun shutdown() {
+        currentCode = null
         stopMedia()
         stopForeground(STOP_FOREGROUND_REMOVE)
         sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
@@ -166,25 +198,24 @@ class AlarmService : Service() {
         }
     }
 
+    private fun ringScreenIntent(id: Int, request: String?): Intent {
+        val intent = Intent(this, RingActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(AlarmScheduler.EXTRA_ALARM_ID, id)
+        if (request != null) intent.putExtra(RingActivity.EXTRA_REQUEST, request)
+        return intent
+    }
+
     private fun buildNotification(alarm: Alarm?, id: Int): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
-        val ringIntent = Intent(this, RingActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(AlarmScheduler.EXTRA_ALARM_ID, id)
-        val openPi = PendingIntent.getActivity(this, 10, ringIntent, flags)
-
-        val stopPi = PendingIntent.getService(
-            this, 11,
-            Intent(this, AlarmService::class.java).setAction(ACTION_STOP),
-            flags
+        // Semua tombol membuka layar alarm yang meminta kode; tidak ada yang mematikan langsung.
+        val openPi = PendingIntent.getActivity(this, 10, ringScreenIntent(id, null), flags)
+        val stopPi = PendingIntent.getActivity(
+            this, 11, ringScreenIntent(id, RingActivity.REQ_STOP), flags
         )
-        val snoozePi = PendingIntent.getService(
-            this, 12,
-            Intent(this, AlarmService::class.java)
-                .setAction(ACTION_SNOOZE)
-                .putExtra(AlarmScheduler.EXTRA_ALARM_ID, id),
-            flags
+        val snoozePi = PendingIntent.getActivity(
+            this, 12, ringScreenIntent(id, RingActivity.REQ_SNOOZE), flags
         )
 
         val title = alarm?.label?.takeIf { it.isNotBlank() } ?: "Alarm"
@@ -205,8 +236,8 @@ class AlarmService : Service() {
 
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("⏰ $title")
-            .setContentText("Alarm $timeText berbunyi")
+            .setContentTitle("\u23F0 $title")
+            .setContentText("Alarm $timeText berbunyi \u2014 masukkan kode untuk mematikan")
             .setCategory(Notification.CATEGORY_ALARM)
             .setOngoing(true)
             .setContentIntent(openPi)
@@ -217,6 +248,7 @@ class AlarmService : Service() {
     }
 
     override fun onDestroy() {
+        currentCode = null
         stopMedia()
         super.onDestroy()
     }
