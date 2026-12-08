@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlarmManager
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -13,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -30,36 +32,52 @@ import android.widget.TimePicker
 import android.widget.Toast
 import java.util.Locale
 
-/** Dashboard: jam digital real-time, daftar alarm, tombol "+" dan tombol "!" (lisensi). */
+/**
+ * Dashboard: jam digital real-time, daftar alarm, tombol "+" dan tombol "!" (lisensi).
+ * Sebelum dashboard bisa dipakai, pengguna WAJIB mengaktifkan izin latar belakang
+ * (tanpa pembatasan baterai) dan izin tampil di atas aplikasi lain.
+ */
 class MainActivity : Activity() {
 
     companion object {
-        private var promptedExactAlarm = false
         private const val REQ_NOTIF = 101
+
+        // Izin tambahan (tidak wajib) yang dijawab "Nanti" pada sesi ini.
+        private val skippedSteps = mutableSetOf<String>()
     }
+
+    private class GateRow(val view: View, val status: TextView, val button: Button)
+
+    private lateinit var dashboard: View
+    private lateinit var gate: View
+    private lateinit var rowBackground: GateRow
+    private lateinit var rowOverlay: GateRow
 
     private lateinit var listContainer: LinearLayout
     private lateinit var emptyView: TextView
     private val handler = Handler(Looper.getMainLooper())
     private var previewPlayer: SirenPlayer? = null
+    private var permissionDialog: AlertDialog? = null
 
     private val cardColor = Color.parseColor("#1B1F27")
     private val accent = Color.parseColor("#FF1744")
     private val muted = Color.parseColor("#9AA0A6")
+    private val okColor = Color.parseColor("#00E676")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(buildUi())
-        requestNotificationPermission()
     }
 
     override fun onResume() {
         super.onResume()
         refreshList()
-        checkExactAlarmPermission()
+        updateGate()
     }
 
     override fun onDestroy() {
+        permissionDialog?.dismiss()
+        permissionDialog = null
         stopPreview()
         super.onDestroy()
     }
@@ -67,6 +85,22 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------------ UI
 
     private fun buildUi(): View {
+        val root = FrameLayout(this)
+        dashboard = buildDashboard()
+        gate = buildGate()
+        root.addView(dashboard, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        root.addView(gate, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        dashboard.visibility = View.GONE // tampil hanya setelah semua izin wajib aktif
+        return root
+    }
+
+    private fun buildDashboard(): View {
         val root = FrameLayout(this)
 
         val column = LinearLayout(this).apply {
@@ -182,6 +216,143 @@ class MainActivity : Activity() {
         LinearLayout.LayoutParams.WRAP_CONTENT
     ).apply { topMargin = dp(top) }
 
+    // ---------------------------------------------- Layar izin wajib (gate)
+
+    private fun buildGate(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(40), dp(20), dp(32))
+        }
+
+        column.addView(TextView(this).apply {
+            text = "\u26A0\uFE0F Izin Wajib"
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        })
+        column.addView(TextView(this).apply {
+            text = "Aktifkan semua izin di bawah agar alarm berbunyi tepat waktu dan layar alarm " +
+                "tampil penuh. Aplikasi baru bisa dipakai setelah semuanya aktif."
+            textSize = 15f
+            setTextColor(muted)
+            setLineSpacing(0f, 1.15f)
+        }, matchWrap(top = 8))
+
+        rowBackground = buildGateRow(
+            "Berjalan di latar belakang tanpa pembatasan baterai",
+            "Pilih \"Izinkan\" pada dialog yang muncul. Pengaturan baterai aplikasi menjadi " +
+                "\"Tidak dibatasi\" agar alarm tidak dimatikan sistem."
+        ) { requestBackgroundUnrestricted() }
+
+        rowOverlay = buildGateRow(
+            "Tampil di atas aplikasi lain",
+            "Aktifkan sakelar \"Izinkan tampilan di atas aplikasi lain\" agar layar alarm " +
+                "muncul penuh, bukan sekadar notifikasi."
+        ) { requestOverlay() }
+
+        column.addView(rowBackground.view, matchWrap(top = 24))
+        column.addView(rowOverlay.view, matchWrap(top = 14))
+
+        return ScrollView(this).apply {
+            isFillViewport = true
+            addView(column)
+        }
+    }
+
+    private fun buildGateRow(title: String, desc: String, onClick: () -> Unit): GateRow {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(cardColor, dp(16).toFloat())
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val status = TextView(this).apply {
+            text = "\u2716"
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FF5252"))
+            setPadding(0, 0, dp(12), 0)
+        }
+        val titleView = TextView(this).apply {
+            text = title
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        }
+        header.addView(status)
+        header.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(header)
+
+        card.addView(TextView(this).apply {
+            text = desc
+            textSize = 14f
+            setTextColor(muted)
+            setLineSpacing(0f, 1.15f)
+        }, matchWrap(top = 8))
+
+        val button = pillButton("Aktifkan", accent, Color.WHITE).apply {
+            setOnClickListener { onClick() }
+        }
+        card.addView(button, matchWrap(top = 12))
+
+        return GateRow(card, status, button)
+    }
+
+    private fun isBackgroundUnrestricted(): Boolean =
+        getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    private fun canDrawOverOtherApps(): Boolean = Settings.canDrawOverlays(this)
+
+    private fun setRowState(row: GateRow, ok: Boolean) {
+        row.status.text = if (ok) "\u2714" else "\u2716"
+        row.status.setTextColor(if (ok) okColor else Color.parseColor("#FF5252"))
+        row.button.visibility = if (ok) View.GONE else View.VISIBLE
+    }
+
+    /** Periksa ulang izin wajib; tampilkan dashboard hanya bila semuanya aktif. */
+    private fun updateGate() {
+        val bgOk = isBackgroundUnrestricted()
+        val overlayOk = canDrawOverOtherApps()
+        setRowState(rowBackground, bgOk)
+        setRowState(rowOverlay, overlayOk)
+
+        if (bgOk && overlayOk) {
+            if (gate.visibility != View.GONE) {
+                gate.visibility = View.GONE
+                dashboard.visibility = View.VISIBLE
+            }
+            runOptionalPermissions()
+        } else {
+            permissionDialog?.dismiss()
+            dashboard.visibility = View.GONE
+            gate.visibility = View.VISIBLE
+        }
+    }
+
+    private fun requestBackgroundUnrestricted() {
+        openSettings(
+            Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")
+            ),
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        )
+    }
+
+    private fun requestOverlay() {
+        openSettings(
+            Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            ),
+            null
+        )
+    }
+
     // ------------------------------------------------------------ Daftar
 
     private fun refreshList() {
@@ -212,7 +383,7 @@ class MainActivity : Activity() {
             setTextColor(if (alarm.enabled) Color.WHITE else Color.parseColor("#5F6368"))
         }
         val subtitle = buildString {
-            if (alarm.label.isNotBlank()) append(alarm.label).append(" • ")
+            if (alarm.label.isNotBlank()) append(alarm.label).append(" \u2022 ")
             append(Sounds.name(alarm.sound))
         }
         val subView = TextView(this).apply {
@@ -242,7 +413,7 @@ class MainActivity : Activity() {
         }
 
         val delete = TextView(this).apply {
-            text = "✕"
+            text = "\u2715"
             textSize = 20f
             setTextColor(Color.parseColor("#FF5252"))
             contentDescription = "Hapus alarm"
@@ -328,33 +499,95 @@ class MainActivity : Activity() {
         return if (h > 0) "Alarm berbunyi dalam $h jam $m menit" else "Alarm berbunyi dalam $m menit"
     }
 
-    // ------------------------------------------------------------- Izin
+    // ------------------------------------- Izin tambahan (tidak wajib, berurutan)
 
-    private fun requestNotificationPermission() {
+    private fun runOptionalPermissions() {
+        if (permissionDialog?.isShowing == true) return
+
+        // Notifikasi (Android 13+).
         if (Build.VERSION.SDK_INT >= 33 &&
+            "notif" !in skippedSteps &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            skippedSteps.add("notif")
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+            return
+        }
+
+        // Alarm & pengingat (Android 12-12L): agar alarm tepat waktu.
+        if (Build.VERSION.SDK_INT >= 31 && "exact" !in skippedSteps &&
+            !getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+        ) {
+            askStep(
+                key = "exact",
+                title = "Izinkan Alarm & pengingat",
+                message = "Agar alarm berbunyi tepat waktu, izinkan \"Alarm & pengingat\" untuk aplikasi ini.",
+                intent = Intent(
+                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            return
+        }
+
+        // Notifikasi layar penuh (Android 14+).
+        if (Build.VERSION.SDK_INT >= 34 && "fullscreen" !in skippedSteps &&
+            !getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
+        ) {
+            askStep(
+                key = "fullscreen",
+                title = "Izinkan notifikasi layar penuh",
+                message = "Agar layar alarm muncul otomatis saat ponsel terkunci, izinkan " +
+                    "\"Notifikasi layar penuh\" untuk aplikasi ini.",
+                intent = Intent(
+                    Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:$packageName")
+                )
+            )
         }
     }
 
-    private fun checkExactAlarmPermission() {
-        if (promptedExactAlarm || Build.VERSION.SDK_INT < 31) return
-        val am = getSystemService(AlarmManager::class.java)
-        if (am.canScheduleExactAlarms()) return
-        promptedExactAlarm = true
-        AlertDialog.Builder(this)
-            .setTitle("Izin diperlukan")
-            .setMessage("Agar alarm berbunyi tepat waktu, izinkan \"Alarm & pengingat\" untuk aplikasi ini.")
-            .setPositiveButton("Buka Pengaturan") { _, _ ->
-                startActivity(
-                    Intent(
-                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                        Uri.parse("package:$packageName")
-                    )
-                )
+    private fun askStep(key: String, title: String, message: String, intent: Intent) {
+        permissionDialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setCancelable(false)
+            .setPositiveButton("Izinkan") { _, _ ->
+                skippedSteps.add(key)
+                openSettings(intent, null)
             }
-            .setNegativeButton("Nanti", null)
-            .show()
+            .setNegativeButton("Nanti") { _, _ ->
+                skippedSteps.add(key)
+                runOptionalPermissions()
+            }
+            .create()
+        permissionDialog?.show()
+    }
+
+    private fun openSettings(primary: Intent, fallback: Intent?) {
+        val candidates = listOfNotNull(
+            primary,
+            fallback,
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        )
+        for (candidate in candidates) {
+            try {
+                startActivity(candidate)
+                return
+            } catch (e: Exception) {
+                // coba kandidat berikutnya
+            }
+        }
+        Toast.makeText(this, "Tidak dapat membuka pengaturan.", Toast.LENGTH_LONG).show()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_NOTIF) runOptionalPermissions()
     }
 }
