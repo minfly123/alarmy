@@ -21,6 +21,11 @@ jobs:
           java-version: 17
           cache: gradle
 
+      - name: Fix XML leading whitespace
+        run: |
+          find app/src -name '*.xml' -exec perl -0777 -i -pe 's/\A[\s\x{FEFF}\xEF\xBB\xBF]+//' {} \;
+          head -c 5 app/src/main/res/values/strings.xml; echo
+
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
