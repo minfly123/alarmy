@@ -111,6 +111,16 @@ class AlarmService : Service() {
         maxOutAlarmVolume()
         siren = SirenPlayer(alarm.sound).also { it.start() }
         startVibration()
+
+        // Dengan izin "tampil di atas aplikasi lain", layar alarm langsung dibuka penuh
+        // walau ponsel sedang dipakai (bukan hanya notifikasi).
+        if (android.provider.Settings.canDrawOverlays(this)) {
+            try {
+                startActivity(ringScreenIntent(id, null))
+            } catch (e: Exception) {
+                // notifikasi layar penuh tetap menjadi cadangan
+            }
+        }
     }
 
     private fun shutdown() {
