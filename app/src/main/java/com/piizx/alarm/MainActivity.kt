@@ -34,22 +34,32 @@ import java.util.Locale
 
 /**
  * Dashboard: jam digital real-time, daftar alarm, tombol "+" dan tombol "!" (lisensi).
- * Sebelum dashboard bisa dipakai, pengguna WAJIB mengaktifkan izin latar belakang
- * (tanpa pembatasan baterai) dan izin tampil di atas aplikasi lain.
+ * Sebelum dashboard bisa dipakai, pengguna WAJIB mengaktifkan:
+ *  1. izin latar belakang tanpa pembatasan baterai,
+ *  2. izin aktivitas latar belakang / mulai otomatis (pengaturan khusus merek ponsel),
+ *  3. izin tampil di atas aplikasi lain.
  */
 class MainActivity : Activity() {
 
     companion object {
         private const val REQ_NOTIF = 101
+        private const val PREFS = "piizx_prefs"
+        private const val KEY_BG_CONFIRMED = "bg_activity_confirmed"
 
         // Izin tambahan (tidak wajib) yang dijawab "Nanti" pada sesi ini.
         private val skippedSteps = mutableSetOf<String>()
     }
 
-    private class GateRow(val view: View, val status: TextView, val button: Button)
+    private class GateRow(
+        val view: View,
+        val status: TextView,
+        val button: Button,
+        val confirm: Button?
+    )
 
     private lateinit var dashboard: View
     private lateinit var gate: View
+    private lateinit var rowBattery: GateRow
     private lateinit var rowBackground: GateRow
     private lateinit var rowOverlay: GateRow
 
@@ -231,26 +241,40 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
         })
         column.addView(TextView(this).apply {
-            text = "Aktifkan semua izin di bawah agar alarm berbunyi tepat waktu dan layar alarm " +
+            text = "Aktifkan ketiga izin di bawah agar alarm berbunyi tepat waktu dan layar alarm " +
                 "tampil penuh. Aplikasi baru bisa dipakai setelah semuanya aktif."
             textSize = 15f
             setTextColor(muted)
             setLineSpacing(0f, 1.15f)
         }, matchWrap(top = 8))
 
-        rowBackground = buildGateRow(
-            "Berjalan di latar belakang tanpa pembatasan baterai",
+        rowBattery = buildGateRow(
+            "Tanpa pembatasan baterai",
             "Pilih \"Izinkan\" pada dialog yang muncul. Pengaturan baterai aplikasi menjadi " +
-                "\"Tidak dibatasi\" agar alarm tidak dimatikan sistem."
-        ) { requestBackgroundUnrestricted() }
+                "\"Tidak dibatasi\" agar alarm tidak dimatikan sistem.",
+            { requestBatteryUnrestricted() }
+        )
+
+        rowBackground = buildGateRow(
+            "Izinkan berjalan di latar belakang",
+            "Ketuk \"Buka Pengaturan\", lalu aktifkan \"Mulai otomatis\" / \"Aktivitas latar " +
+                "belakang\" / \"Izinkan berjalan di latar belakang\" untuk PiiZx Alarm. Ponsel tidak " +
+                "memberi tahu aplikasi apakah ini sudah aktif, jadi setelah mengaktifkannya kembali " +
+                "ke sini dan ketuk \"Sudah Saya Aktifkan\".",
+            { openBackgroundSettings() },
+            "Sudah Saya Aktifkan",
+            { confirmBackground() }
+        )
 
         rowOverlay = buildGateRow(
             "Tampil di atas aplikasi lain",
             "Aktifkan sakelar \"Izinkan tampilan di atas aplikasi lain\" agar layar alarm " +
-                "muncul penuh, bukan sekadar notifikasi."
-        ) { requestOverlay() }
+                "muncul penuh, bukan sekadar notifikasi.",
+            { requestOverlay() }
+        )
 
-        column.addView(rowBackground.view, matchWrap(top = 24))
+        column.addView(rowBattery.view, matchWrap(top = 24))
+        column.addView(rowBackground.view, matchWrap(top = 14))
         column.addView(rowOverlay.view, matchWrap(top = 14))
 
         return ScrollView(this).apply {
@@ -259,7 +283,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun buildGateRow(title: String, desc: String, onClick: () -> Unit): GateRow {
+    private fun buildGateRow(
+        title: String,
+        desc: String,
+        onClick: () -> Unit,
+        confirmLabel: String? = null,
+        onConfirm: (() -> Unit)? = null
+    ): GateRow {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(cardColor, dp(16).toFloat())
@@ -294,33 +324,50 @@ class MainActivity : Activity() {
             setLineSpacing(0f, 1.15f)
         }, matchWrap(top = 8))
 
-        val button = pillButton("Aktifkan", accent, Color.WHITE).apply {
+        val buttonLabel = if (confirmLabel != null) "Buka Pengaturan" else "Aktifkan"
+        val button = pillButton(buttonLabel, accent, Color.WHITE).apply {
             setOnClickListener { onClick() }
         }
         card.addView(button, matchWrap(top = 12))
 
-        return GateRow(card, status, button)
+        var confirm: Button? = null
+        if (confirmLabel != null && onConfirm != null) {
+            confirm = pillButton(confirmLabel, Color.parseColor("#2A2F3A"), Color.WHITE).apply {
+                setOnClickListener { onConfirm() }
+            }
+            card.addView(confirm, matchWrap(top = 10))
+        }
+
+        return GateRow(card, status, button, confirm)
     }
 
-    private fun isBackgroundUnrestricted(): Boolean =
+    private fun prefs() = getSharedPreferences(PREFS, MODE_PRIVATE)
+
+    private fun isBatteryUnrestricted(): Boolean =
         getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    private fun isBackgroundConfirmed(): Boolean = prefs().getBoolean(KEY_BG_CONFIRMED, false)
 
     private fun canDrawOverOtherApps(): Boolean = Settings.canDrawOverlays(this)
 
     private fun setRowState(row: GateRow, ok: Boolean) {
         row.status.text = if (ok) "\u2714" else "\u2716"
         row.status.setTextColor(if (ok) okColor else Color.parseColor("#FF5252"))
-        row.button.visibility = if (ok) View.GONE else View.VISIBLE
+        val vis = if (ok) View.GONE else View.VISIBLE
+        row.button.visibility = vis
+        row.confirm?.visibility = vis
     }
 
     /** Periksa ulang izin wajib; tampilkan dashboard hanya bila semuanya aktif. */
     private fun updateGate() {
-        val bgOk = isBackgroundUnrestricted()
+        val batteryOk = isBatteryUnrestricted()
+        val backgroundOk = isBackgroundConfirmed()
         val overlayOk = canDrawOverOtherApps()
-        setRowState(rowBackground, bgOk)
+        setRowState(rowBattery, batteryOk)
+        setRowState(rowBackground, backgroundOk)
         setRowState(rowOverlay, overlayOk)
 
-        if (bgOk && overlayOk) {
+        if (batteryOk && backgroundOk && overlayOk) {
             if (gate.visibility != View.GONE) {
                 gate.visibility = View.GONE
                 dashboard.visibility = View.VISIBLE
@@ -333,7 +380,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun requestBackgroundUnrestricted() {
+    private fun requestBatteryUnrestricted() {
         openSettings(
             Intent(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
@@ -351,6 +398,71 @@ class MainActivity : Activity() {
             ),
             null
         )
+    }
+
+    /**
+     * Membuka halaman "Mulai otomatis / Aktivitas latar belakang" milik merek ponsel.
+     * Setiap kandidat dicoba berurutan; yang tidak ada di ponsel ini dilewati.
+     * Bila tidak ada halaman khusus (mis. Android murni), dibuka halaman Info Aplikasi.
+     */
+    private fun openBackgroundSettings() {
+        fun component(pkg: String, cls: String) = Intent().setClassName(pkg, cls)
+
+        val candidates = listOf(
+            // Xiaomi / Redmi / POCO (MIUI & HyperOS)
+            Intent("miui.intent.action.APP_PERM_EDITOR")
+                .setClassName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.permissions.PermissionsEditorActivity"
+                )
+                .putExtra("extra_pkgname", packageName),
+            component("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            // Oppo / Realme / OnePlus (ColorOS)
+            component("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+            component("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
+            component("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
+            component("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"),
+            // Vivo / iQOO
+            component("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+            component("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+            // Huawei / Honor
+            component("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            component("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
+            component("com.hihonor.systemmanager", "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            // Samsung
+            component("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity"),
+            // Asus
+            component("com.asus.mobilemanager", "com.asus.mobilemanager.autostart.AutoStartActivity"),
+            // Infinix / Tecno / Itel
+            component("com.transsion.phonemaster", "com.cyin.himgr.autostart.AutoStartActivity"),
+            // Cadangan umum: halaman Info Aplikasi
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        )
+
+        for (candidate in candidates) {
+            try {
+                startActivity(candidate)
+                return
+            } catch (e: Exception) {
+                // tidak ada di ponsel ini, coba berikutnya
+            }
+        }
+        Toast.makeText(this, "Tidak dapat membuka pengaturan.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun confirmBackground() {
+        AlertDialog.Builder(this)
+            .setTitle("Sudah diaktifkan?")
+            .setMessage(
+                "Pastikan \"Mulai otomatis\" / \"Aktivitas latar belakang\" untuk PiiZx Alarm sudah " +
+                    "aktif di pengaturan ponsel. Tanpa ini, alarm bisa gagal berbunyi."
+            )
+            .setPositiveButton("Ya, sudah") { _, _ ->
+                prefs().edit().putBoolean(KEY_BG_CONFIRMED, true).apply()
+                updateGate()
+            }
+            .setNegativeButton("Belum", null)
+            .show()
     }
 
     // ------------------------------------------------------------ Daftar
