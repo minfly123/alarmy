@@ -14,6 +14,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
@@ -34,6 +36,8 @@ import java.util.Locale
 /**
  * Layar alarm penuh. Tombol "Matikan" dan "Snooze" sama-sama meminta pengguna
  * mengetik ulang kode acak 5 karakter. Kode salah = alarm tetap berbunyi.
+ * Mematikan alarm dalam <= 2 menit menjaga streak; setelah berhasil ditampilkan
+ * durasi dan status streak.
  */
 class RingActivity : Activity() {
 
@@ -43,21 +47,30 @@ class RingActivity : Activity() {
         const val REQ_SNOOZE = "snooze"
     }
 
+    private val handler = Handler(Looper.getMainLooper())
     private val animators = mutableListOf<Animator>()
     private var alarmId = -1
     private var pendingAction = REQ_STOP
+    private var done = false
+    private var showingResult = false
 
     private lateinit var scroll: ScrollView
     private lateinit var icon: TextView
+    private lateinit var titleView: TextView
     private lateinit var clock: TextClock
     private lateinit var label: TextView
+    private lateinit var streakInfo: TextView
     private lateinit var mainPanel: LinearLayout
     private lateinit var challengePanel: LinearLayout
+    private lateinit var resultPanel: LinearLayout
     private lateinit var instruction: TextView
     private lateinit var codeView: TextView
     private lateinit var input: EditText
     private lateinit var errorView: TextView
     private lateinit var confirmBtn: Button
+    private lateinit var resultDuration: TextView
+    private lateinit var resultStreak: TextView
+    private lateinit var resultBest: TextView
 
     // Hanya huruf A-Z dan angka 0-9, otomatis kapital.
     private val codeFilter = InputFilter { src, start, end, _, _, _ ->
@@ -71,7 +84,16 @@ class RingActivity : Activity() {
 
     private val stoppedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            finish()
+            // Saat hasil streak sedang ditampilkan, layar ditutup lewat tombol "Tutup".
+            if (!showingResult) finish()
+        }
+    }
+
+    // Memperbarui info streak + sisa waktu tantangan 2 menit setiap detik.
+    private val tick = object : Runnable {
+        override fun run() {
+            updateStreakInfo()
+            handler.postDelayed(this, 1000L)
         }
     }
 
@@ -105,7 +127,7 @@ class RingActivity : Activity() {
             textSize = 72f
             gravity = Gravity.CENTER
         }
-        val title = TextView(this).apply {
+        titleView = TextView(this).apply {
             text = "ALARM!!!"
             textSize = 46f
             typeface = Typeface.DEFAULT_BOLD
@@ -123,6 +145,12 @@ class RingActivity : Activity() {
         label = TextView(this).apply {
             text = alarm?.label?.takeIf { it.isNotBlank() } ?: "Waktunya bangun!"
             textSize = 24f
+            setTextColor(Color.BLACK)
+            gravity = Gravity.CENTER
+        }
+        streakInfo = TextView(this).apply {
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.BLACK)
             gravity = Gravity.CENTER
         }
@@ -212,10 +240,51 @@ class RingActivity : Activity() {
             addView(backBtn, fullWidth(WRAP).apply { topMargin = dp(10) })
         }
 
+        // ---- Panel hasil: tampil setelah alarm berhasil dimatikan ----
+        val resultTitle = TextView(this).apply {
+            text = "\u2714 Alarm dimatikan"
+            textSize = 28f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        resultDuration = TextView(this).apply {
+            textSize = 20f
+            setTextColor(Color.parseColor("#9AA0A6"))
+            gravity = Gravity.CENTER
+        }
+        resultStreak = TextView(this).apply {
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.1f)
+        }
+        resultBest = TextView(this).apply {
+            textSize = 16f
+            setTextColor(Color.parseColor("#9AA0A6"))
+            gravity = Gravity.CENTER
+        }
+        val closeBtn = pillButton("Tutup", Color.parseColor("#FF1744"), Color.WHITE)
+            .apply { setOnClickListener { finish() } }
+
+        resultPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            visibility = View.GONE
+            addView(resultTitle, fullWidth(WRAP))
+            addView(resultDuration, fullWidth(WRAP).apply { topMargin = dp(24) })
+            addView(resultStreak, fullWidth(WRAP).apply { topMargin = dp(14) })
+            addView(resultBest, fullWidth(WRAP).apply { topMargin = dp(10) })
+            addView(closeBtn, fullWidth(dp(64)).apply { topMargin = dp(32) })
+        }
+
         root.addView(icon, wrap())
-        root.addView(title, wrap())
+        root.addView(titleView, wrap())
         root.addView(clock, wrap())
         root.addView(label, wrap().apply { topMargin = dp(8) })
+        root.addView(streakInfo, wrap().apply { topMargin = dp(14) })
+        root.addView(resultPanel, fullWidth(WRAP).apply { topMargin = dp(60) })
         root.addView(spacer, LinearLayout.LayoutParams(0, 0, 1f))
         root.addView(mainPanel, fullWidth(WRAP))
         root.addView(challengePanel, fullWidth(WRAP))
@@ -232,7 +301,8 @@ class RingActivity : Activity() {
             )
         }
         setContentView(scroll)
-        startAnimations(title)
+        startAnimations(titleView)
+        handler.post(tick)
 
         val filter = IntentFilter(AlarmService.ACTION_STOPPED)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -265,7 +335,28 @@ class RingActivity : Activity() {
     private fun fullWidth(height: Int) =
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, height)
 
+    private fun updateStreakInfo() {
+        val streak = StreakStore.activeStreak(this)
+        val fire = "\uD83D\uDD25"
+        val start = AlarmService.alarmStartTimeMillis
+        if (start <= 0L) {
+            streakInfo.text = "$fire Streak $streak hari"
+            return
+        }
+        val remainSec = (StreakStore.LIMIT_MS - (System.currentTimeMillis() - start)) / 1000L
+        streakInfo.text = if (remainSec > 0L) {
+            String.format(
+                Locale.getDefault(),
+                "%s Streak %d hari \u2022 sisa waktu %d:%02d",
+                fire, streak, remainSec / 60, remainSec % 60
+            )
+        } else {
+            "$fire Waktu 2 menit habis \u2014 streak akan di-reset"
+        }
+    }
+
     private fun openChallenge(request: String) {
+        if (showingResult) return
         val code = AlarmService.currentCode
         if (code == null) {
             finish() // alarm sudah tidak berbunyi
@@ -304,36 +395,102 @@ class RingActivity : Activity() {
     }
 
     private fun submit() {
+        if (done) return
         val expected = AlarmService.currentCode
         if (expected == null) {
             finish()
             return
         }
         val typed = input.text.toString().trim().uppercase(Locale.ROOT)
-        if (typed == expected) {
-            val snooze = pendingAction == REQ_SNOOZE
-            startService(
-                Intent(this, AlarmService::class.java)
-                    .setAction(if (snooze) AlarmService.ACTION_SNOOZE else AlarmService.ACTION_STOP)
-                    .putExtra(AlarmScheduler.EXTRA_ALARM_ID, alarmId)
-                    .putExtra(AlarmService.EXTRA_CODE, typed)
-            )
-            if (snooze) {
-                Toast.makeText(
-                    this,
-                    "Snooze ${AlarmService.SNOOZE_MINUTES} menit",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-            finish()
-        } else {
+        if (typed != expected) {
             errorView.text = "Kode salah! Alarm tetap berbunyi. Coba lagi."
             errorView.visibility = View.VISIBLE
             input.setText("")
             ObjectAnimator.ofFloat(input, "translationX", 0f, -24f, 24f, -16f, 16f, 0f)
                 .apply { duration = 350 }
                 .start()
+            return
         }
+
+        done = true
+        if (pendingAction == REQ_SNOOZE) {
+            // Snooze bukan keberhasilan: streak tidak dihitung.
+            startService(
+                Intent(this, AlarmService::class.java)
+                    .setAction(AlarmService.ACTION_SNOOZE)
+                    .putExtra(AlarmScheduler.EXTRA_ALARM_ID, alarmId)
+                    .putExtra(AlarmService.EXTRA_CODE, typed)
+            )
+            Toast.makeText(
+                this,
+                "Snooze ${AlarmService.SNOOZE_MINUTES} menit",
+                Toast.LENGTH_SHORT
+            ).show()
+            finish()
+            return
+        }
+
+        // Matikan alarm: hitung durasi sejak alarm mulai berbunyi, lalu perbarui streak.
+        val start = AlarmService.alarmStartTimeMillis
+        val result = if (start > 0L) {
+            StreakStore.recordSuccess(this, start, System.currentTimeMillis())
+        } else {
+            null
+        }
+        showingResult = true // sebelum service mengirim siaran "berhenti"
+        startService(
+            Intent(this, AlarmService::class.java)
+                .setAction(AlarmService.ACTION_STOP)
+                .putExtra(AlarmScheduler.EXTRA_ALARM_ID, alarmId)
+                .putExtra(AlarmService.EXTRA_CODE, typed)
+        )
+        showResult(result)
+    }
+
+    private fun showResult(r: StreakStore.Result?) {
+        showingResult = true
+        handler.removeCallbacks(tick)
+        for (a in animators) a.cancel()
+        animators.clear()
+        getSystemService(InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(input.windowToken, 0)
+
+        scroll.setBackgroundColor(Color.parseColor("#0F1115"))
+        for (v in listOf<View>(icon, titleView, clock, label, streakInfo, mainPanel, challengePanel)) {
+            v.visibility = View.GONE
+        }
+
+        if (r != null) {
+            val seconds = Math.round(r.durationMs / 1000.0)
+            resultDuration.text = "Waktu mematikan: $seconds detik"
+
+            val fire = "\uD83D\uDD25"
+            val (line, good) = when (r.outcome) {
+                StreakStore.Outcome.INCREASED ->
+                    Pair("$fire Streak naik menjadi ${r.streak} hari", true)
+                StreakStore.Outcome.STARTED ->
+                    Pair("$fire Streak dimulai: ${r.streak} hari", true)
+                StreakStore.Outcome.ALREADY_TODAY ->
+                    Pair("$fire Streak hari ini sudah tercatat (${r.streak} hari)", true)
+                StreakStore.Outcome.TOO_SLOW ->
+                    Pair("Lebih dari 2 menit \u2014 streak di-reset ke 0", false)
+                StreakStore.Outcome.CLOCK_GUARD ->
+                    Pair("Jam perangkat tidak wajar \u2014 streak tidak diubah", false)
+            }
+            resultStreak.text = line
+            resultStreak.setTextColor(if (good) Color.WHITE else Color.parseColor("#FF5252"))
+            resultBest.text = "Streak terbaik: ${r.best} hari"
+            resultDuration.visibility = View.VISIBLE
+            resultStreak.visibility = View.VISIBLE
+            resultBest.visibility = View.VISIBLE
+        } else {
+            resultDuration.visibility = View.GONE
+            resultStreak.visibility = View.GONE
+            resultBest.visibility = View.GONE
+        }
+
+        resultPanel.visibility = View.VISIBLE
+        handler.postDelayed({ finish() }, 15_000L) // tutup otomatis
     }
 
     private fun startAnimations(title: TextView) {
@@ -380,13 +537,18 @@ class RingActivity : Activity() {
         }
     }
 
-    // Tombol kembali tidak bisa menutup layar alarm; hanya menutup panel kode.
+    // Tombol kembali tidak bisa menutup layar alarm; hanya menutup panel kode / hasil.
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
-        if (challengePanel.visibility == View.VISIBLE) closeChallenge()
+        if (showingResult) {
+            finish()
+        } else if (challengePanel.visibility == View.VISIBLE) {
+            closeChallenge()
+        }
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         for (a in animators) a.cancel()
         animators.clear()
         try {
