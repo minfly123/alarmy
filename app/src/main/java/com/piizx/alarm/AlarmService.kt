@@ -44,6 +44,10 @@ class AlarmService : Service() {
         /** Kode pematian untuk alarm yang sedang berbunyi (null bila tidak ada alarm berbunyi). */
         @Volatile
         var currentCode: String? = null
+
+        /** Waktu (epoch ms) alarm mulai berbunyi; dasar hitung streak tantangan 2 menit. */
+        @Volatile
+        var alarmStartTimeMillis: Long = 0L
     }
 
     private var siren: SirenPlayer? = null
@@ -88,6 +92,7 @@ class AlarmService : Service() {
         val alarm = AlarmStore.get(this, id)
         stopMedia() // bila ada alarm lain yang sedang berbunyi
         currentCode = if (alarm != null) generateCode() else null
+        alarmStartTimeMillis = if (alarm != null) System.currentTimeMillis() else 0L
         createChannel()
 
         // Wajib segera masuk foreground setelah startForegroundService().
@@ -125,6 +130,7 @@ class AlarmService : Service() {
 
     private fun shutdown() {
         currentCode = null
+        alarmStartTimeMillis = 0L
         stopMedia()
         stopForeground(STOP_FOREGROUND_REMOVE)
         sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
@@ -259,6 +265,7 @@ class AlarmService : Service() {
 
     override fun onDestroy() {
         currentCode = null
+        alarmStartTimeMillis = 0L
         stopMedia()
         super.onDestroy()
     }
