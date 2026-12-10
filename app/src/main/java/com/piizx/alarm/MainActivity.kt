@@ -65,6 +65,7 @@ class MainActivity : Activity() {
 
     private lateinit var listContainer: LinearLayout
     private lateinit var emptyView: TextView
+    private lateinit var streakView: TextView
     private val handler = Handler(Looper.getMainLooper())
     private var previewPlayer: SirenPlayer? = null
     private var permissionDialog: AlertDialog? = null
@@ -82,6 +83,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshList()
+        refreshStreak()
         updateGate()
     }
 
@@ -166,6 +168,23 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         column.addView(date, matchWrap(top = 0))
+
+        // Indikator streak (tantangan mematikan alarm <= 2 menit).
+        streakView = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = roundedBg(cardColor, dp(20).toFloat())
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        column.addView(streakView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(14)
+        })
 
         val sectionTitle = TextView(this).apply {
             text = "Alarm Saya"
@@ -409,14 +428,16 @@ class MainActivity : Activity() {
         fun component(pkg: String, cls: String) = Intent().setClassName(pkg, cls)
 
         val candidates = listOf(
-            // Xiaomi / Redmi / POCO (MIUI & HyperOS)
+            // Xiaomi / Redmi / POCO (MIUI & HyperOS): halaman "Mulai otomatis di latar belakang"
+            component("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT),
+            // cadangan Xiaomi bila dua di atas tidak tersedia: halaman izin aplikasi
             Intent("miui.intent.action.APP_PERM_EDITOR")
                 .setClassName(
                     "com.miui.securitycenter",
                     "com.miui.permcenter.permissions.PermissionsEditorActivity"
                 )
                 .putExtra("extra_pkgname", packageName),
-            component("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
             // Oppo / Realme / OnePlus (ColorOS)
             component("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
             component("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
@@ -466,6 +487,12 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------ Daftar
+
+    private fun refreshStreak() {
+        val streak = StreakStore.activeStreak(this)
+        val best = StreakStore.bestStreak(this)
+        streakView.text = "\uD83D\uDD25 Streak $streak hari  \u2022  Terbaik $best"
+    }
 
     private fun refreshList() {
         listContainer.removeAllViews()
